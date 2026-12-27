@@ -2,7 +2,8 @@
 // from older SW installs. The new version explicitly bypasses the
 // network-first cache for the health endpoint so the offline banner
 // gets a true round-trip every poll.
-const CACHE_VERSION = "opc-v4";
+// v4 → v5: page data is no longer answered from the cache first.
+const CACHE_VERSION = "opc-v5";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DYNAMIC_CACHE = `${CACHE_VERSION}-dynamic`;
 const IMAGE_CACHE = `${CACHE_VERSION}-images`;
@@ -76,8 +77,29 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Data for in-app navigation and refreshes. Answering from the cache first
+  // showed balances and lists one step behind what was just saved.
+  if (request.headers.get("RSC") || url.searchParams.has("_rsc")) {
+    event.respondWith(pageDataHandler(request));
+    return;
+  }
+
   event.respondWith(staleWhileRevalidate(request, DYNAMIC_CACHE));
 });
+
+async function pageDataHandler(request) {
+  try {
+    const response = await fetch(request);
+    if (response.ok) {
+      const cache = await caches.open(DYNAMIC_CACHE);
+      cache.put(request, response.clone());
+    }
+    return response;
+  } catch {
+    const cached = await caches.match(request);
+    return cached || Response.error();
+  }
+}
 
 async function navigationHandler(request) {
   try {

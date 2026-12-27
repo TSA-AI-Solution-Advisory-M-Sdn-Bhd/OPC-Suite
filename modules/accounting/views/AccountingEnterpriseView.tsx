@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { RecurringExpensesView } from "@/modules/recurring-expenses/views/Recurr
 import { FixedAssetsView } from "@/modules/fixed-assets/views/FixedAssetsView";
 import { LoansView } from "@/modules/loans/views/LoansView";
 import { BankReconciliationView } from "@/modules/accounting/views/BankReconciliationView";
+import { orderOutstanding } from "@/lib/accounting/payments";
 
 type Tab = "overview" | "pl" | "balance-sheet" | "ar-aging" | "ap-aging" | "accounts" | "journals"
   | "recurring-expenses" | "fixed-assets" | "loans" | "bank-recon";
@@ -36,6 +38,7 @@ interface PaymentRecord {
   id: string;
   direction: string;
   source_type: string;
+  source_id: string | null;
   amount: number;
   currency: string;
   method: string | null;
@@ -51,8 +54,86 @@ interface Props {
 }
 
 const METHOD_LABELS: Record<string, string> = {
-  cash: "Cash", bank_transfer: "Bank Transfer", card: "Card", cheque: "Cheque", other: "Other",
+  cash: "Cash", bank_transfer: "Bank Transfer", card: "Card", cheque: "Cheque", ewallet: "E-Wallet", other: "Other",
 };
+
+const SOURCE_LABELS: Record<string, string> = {
+  sales_order: "Sales order", purchase_order: "Purchase order", claim: "Claim", recurring_expense: "Recurring",
+};
+
+interface LinkableOrder {
+  type: "sales_order" | "purchase_order";
+  id: string;
+  number: string;
+  party: string;
+  currency: string;
+  outstanding: number;
+}
+
+/** Orders a payment can be linked to: everything except drafts and cancelled orders. */
+async function fetchLinkableOrders(): Promise<LinkableOrder[]> {
+  const load = async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(url);
+    return (await res.json()) as Record<string, unknown>[];
+  };
+  const [sales, purchases] = await Promise.all([load("/api/sales-orders"), load("/api/purchases")]);
+  const toOption = (type: LinkableOrder["type"], numberKey: string, partyKey: string) => (o: Record<string, unknown>) => ({
+    type,
+    id: String(o.id),
+    number: String(o[numberKey] ?? ""),
+    party: (o[partyKey] as { name?: string } | null)?.name ?? "",
+    currency: String(o.currency ?? "USD"),
+    outstanding: orderOutstanding(o as unknown as Parameters<typeof orderOutstanding>[0]),
+  });
+  const active = (o: Record<string, unknown>) => !["draft", "cancelled"].includes(String(o.status));
+  return [
+    ...sales.filter(active).map(toOption("sales_order", "so_number", "contacts")),
+    ...purchases.filter(active).map(toOption("purchase_order", "po_number", "suppliers")),
+  ];
+}
+
+function LinkedOrderSelect({ value, orders, direction, onChange, className }: {
+  value: string;
+  orders: LinkableOrder[] | null;
+  direction: string;
+  onChange: (value: string, order: LinkableOrder | null) => void;
+  className?: string;
+}) {
+  const groups: { type: LinkableOrder["type"]; label: string }[] = direction === "outbound"
+    ? [{ type: "purchase_order", label: "Pay a purchase order" }, { type: "sales_order", label: "Refund a sales order" }]
+    : [{ type: "sales_order", label: "Payment for a sales order" }, { type: "purchase_order", label: "Refund from a purchase order" }];
+  const known = !value || (orders ?? []).some((o) => `${o.type}:${o.id}` === value);
+  return (
+    <select
+      aria-label="Linked order"
+      value={value}
+      onChange={(e) => onChange(e.target.value, (orders ?? []).find((o) => `${o.type}:${o.id}` === e.target.value) ?? null)}
+      className={className}
+    >
+      <option value="">{orders ? "Not linked to an order" : "Loading orders…"}</option>
+      {!known && <option value={value}>Current order</option>}
+      {groups.map((g) => {
+        const list = (orders ?? []).filter((o) => o.type === g.type);
+        return list.length === 0 ? null : (
+          <optgroup key={g.type} label={g.label}>
+            {list.map((o) => (
+              <option key={o.id} value={`${o.type}:${o.id}`}>
+                {o.number}{o.party ? ` · ${o.party}` : ""} · {o.outstanding > 0 ? `${o.currency} ${fmt(o.outstanding)} due` : "paid"}
+              </option>
+            ))}
+          </optgroup>
+        );
+      })}
+    </select>
+  );
+}
+
+/** Turn a "type:id" choice into the fields the payments API takes. */
+function linkFields(value: string) {
+  const [source_type, source_id] = value ? value.split(":") : ["manual", null];
+  return { source_type, source_id };
+}
 
 const ACCOUNT_TYPE_COLORS: Record<string, string> = {
   asset: "bg-blue-100 text-blue-700",
@@ -423,7 +504,7 @@ function PLStatement() {
                   <td className="px-3 py-2 font-semibold text-green-700 sticky left-0 bg-green-50/30">Revenue</td>
                   {months.map((m) => (
                     <td key={m} className="px-2 py-2 text-right text-green-600 font-medium tabular-nums">
-                      {monthly[m]?.revenue > 0 ? fmt(monthly[m].revenue) : "—"}
+                      {monthly[m]?.revenue ? fmt(monthly[m].revenue) : "—"}
                     </td>
                   ))}
                   <td className="px-3 py-2 text-right font-bold text-green-700 bg-green-50/60 tabular-nums">{fmt(summary.total_revenue)}</td>
@@ -470,7 +551,7 @@ function PLStatement() {
                   <td className="px-3 py-2 text-red-500 sticky left-0 bg-white pl-5">Expense Claims</td>
                   {months.map((m) => (
                     <td key={m} className="px-2 py-2 text-right text-red-400 tabular-nums">
-                      {monthly[m]?.claims > 0 ? fmt(monthly[m].claims) : "—"}
+                      {monthly[m]?.claims ? fmt(monthly[m].claims) : "—"}
                     </td>
                   ))}
                   <td className="px-3 py-2 text-right font-semibold text-red-500 bg-red-50/30 tabular-nums">{fmt(summary.claims_expense)}</td>
@@ -1128,56 +1209,85 @@ export function AccountingEnterpriseView({ summary, recentPayments, initialTab }
   const [addOpen, setAddOpen] = useState(false);
   const [payments, setPayments] = useState(recentPayments);
   const [newPayment, setNewPayment] = useState({
-    direction: "inbound", amount: "", currency: "USD", method: "bank_transfer",
-    reference: "", notes: "", paid_at: format(new Date(), "yyyy-MM-dd"), source_type: "manual",
+    direction: "inbound", amount: "", method: "bank_transfer",
+    reference: "", notes: "", paid_at: format(new Date(), "yyyy-MM-dd"), link: "",
   });
+  const [linkable, setLinkable] = useState<LinkableOrder[] | null>(null);
+  const router = useRouter();
   const [saving, setSaving] = useState(false);
   const [editPayId, setEditPayId] = useState<string | null>(null);
-  const [editPay, setEditPay] = useState({ direction: "", amount: "", method: "", reference: "", notes: "", paid_at: "" });
+  const [editPay, setEditPay] = useState({ direction: "", amount: "", method: "", reference: "", notes: "", paid_at: "", link: "", currency: "" });
+  // Payments created by claims and recurring expenses keep their own source.
+  const [editLinkable, setEditLinkable] = useState(true);
   const [savingPay, setSavingPay] = useState(false);
+
+  // Balances change with every payment, so the list is read again each time.
+  const loadLinkable = useCallback(() => {
+    fetchLinkableOrders().then(setLinkable).catch(() => {
+      setLinkable([]);
+      toast.error("Orders could not be loaded, so this payment cannot be linked");
+    });
+  }, []);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
     if (!newPayment.amount) { toast.error("Amount required"); return; }
+    const { link, ...fields } = newPayment;
     setSaving(true);
     const res = await fetch("/api/accounting/payments", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...newPayment, amount: Number(newPayment.amount) }),
+      body: JSON.stringify({ ...fields, ...linkFields(link), amount: Number(newPayment.amount) }),
     });
     setSaving(false);
-    if (!res.ok) { toast.error("Failed"); return; }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      toast.error(err.error ?? "Failed");
+      return;
+    }
     const created = await res.json();
     setPayments((prev) => [created, ...prev]);
-    setNewPayment({ direction: "inbound", amount: "", currency: "USD", method: "bank_transfer", reference: "", notes: "", paid_at: format(new Date(), "yyyy-MM-dd"), source_type: "manual" });
+    setNewPayment({ direction: "inbound", amount: "", method: "bank_transfer", reference: "", notes: "", paid_at: format(new Date(), "yyyy-MM-dd"), link: "" });
+    router.refresh();
     setAddOpen(false);
     toast.success("Payment recorded");
   }
 
   function startEditPayment(p: PaymentRecord) {
-    setEditPay({ direction: p.direction, amount: String(p.amount), method: p.method ?? "other", reference: p.reference ?? "", notes: p.notes ?? "", paid_at: p.paid_at?.split("T")[0] ?? "" });
+    const isOrder = (p.source_type === "sales_order" || p.source_type === "purchase_order") && !!p.source_id;
+    setEditPay({
+      direction: p.direction, amount: String(p.amount), method: p.method ?? "other", reference: p.reference ?? "", notes: p.notes ?? "",
+      paid_at: p.paid_at?.split("T")[0] ?? "", link: isOrder ? `${p.source_type}:${p.source_id}` : "", currency: p.currency,
+    });
+    setEditLinkable(p.source_type === "manual" || isOrder);
+    loadLinkable();
     setEditPayId(p.id);
   }
 
   async function saveEditPayment() {
     if (!editPayId) return;
     setSavingPay(true);
+    const { link, ...fields } = editPay;
     const res = await fetch(`/api/accounting/payments/${editPayId}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...editPay, amount: Number(editPay.amount) }),
+      body: JSON.stringify({ ...fields, ...(editLinkable ? linkFields(link) : {}), amount: Number(editPay.amount) }),
     });
     if (res.ok) {
       const updated = await res.json();
       setPayments((prev) => prev.map((p) => p.id === editPayId ? updated : p));
       setEditPayId(null);
       toast.success("Payment updated");
-    } else { toast.error("Failed to save"); }
+      router.refresh();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast.error(err.error ?? "Failed to save");
+    }
     setSavingPay(false);
   }
 
   async function deletePayment(id: string) {
     if (!confirm("Delete this payment record?")) return;
     const res = await fetch(`/api/accounting/payments/${id}`, { method: "DELETE" });
-    if (res.ok) { setPayments((prev) => prev.filter((p) => p.id !== id)); toast.success("Deleted"); }
+    if (res.ok) { setPayments((prev) => prev.filter((p) => p.id !== id)); toast.success("Deleted"); router.refresh(); }
     else toast.error("Failed to delete");
   }
 
@@ -1265,7 +1375,7 @@ export function AccountingEnterpriseView({ summary, recentPayments, initialTab }
                   <DollarSign className="h-4 w-4 text-indigo-600" />
                   Payment Records
                 </CardTitle>
-                <Button size="sm" className="rounded-xl bg-indigo-600 hover:bg-indigo-700" onClick={() => setAddOpen((p) => !p)}>
+                <Button size="sm" className="rounded-xl bg-indigo-600 hover:bg-indigo-700" onClick={() => { if (!addOpen) loadLinkable(); setAddOpen(!addOpen); }}>
                   <Plus className="h-4 w-4 mr-1" />Record Payment
                 </Button>
               </div>
@@ -1291,7 +1401,21 @@ export function AccountingEnterpriseView({ summary, recentPayments, initialTab }
                       onChange={(e) => setNewPayment((p) => ({ ...p, paid_at: e.target.value }))} className="rounded-xl" />
                     <Input placeholder="Notes" value={newPayment.notes}
                       onChange={(e) => setNewPayment((p) => ({ ...p, notes: e.target.value }))} className="rounded-xl" />
-                    <div className="col-span-2 flex gap-2 justify-end">
+                    <div className="sm:col-span-2">
+                      <LinkedOrderSelect
+                        className="h-10 w-full min-w-0 rounded-xl border border-input bg-background px-3 text-sm"
+                        value={newPayment.link} orders={linkable} direction={newPayment.direction}
+                        onChange={(link, order) => setNewPayment((p) => ({
+                          ...p, link,
+                          amount: p.amount || (order && order.outstanding > 0 ? String(order.outstanding) : ""),
+                          reference: p.reference || (order?.number ?? ""),
+                        }))}
+                      />
+                      <p className="mt-1 text-xs text-slate-500">
+                        Link payments for an order so its balance goes down. An unlinked outbound payment counts as an expense.
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2 md:col-span-4 flex gap-2 justify-end">
                       <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => setAddOpen(false)}>Cancel</Button>
                       <Button type="submit" size="sm" className="rounded-xl bg-indigo-600 hover:bg-indigo-700" disabled={saving}>
                         {saving ? "Saving…" : "Record"}
@@ -1336,7 +1460,16 @@ export function AccountingEnterpriseView({ summary, recentPayments, initialTab }
                                   {Object.entries(METHOD_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                                 </select>
                               </td>
-                              <td className="py-2 pr-2"><Input value={editPay.reference} onChange={(e) => setEditPay((prev) => ({ ...prev, reference: e.target.value }))} className="h-8 text-xs" /></td>
+                              <td className="py-2 pr-2 space-y-1">
+                                <Input value={editPay.reference} onChange={(e) => setEditPay((prev) => ({ ...prev, reference: e.target.value }))} className="h-8 text-xs" />
+                                {editLinkable && (
+                                  <LinkedOrderSelect
+                                    className="h-8 w-full max-w-64 text-xs border border-slate-200 rounded-lg px-2 bg-white"
+                                    value={editPay.link} orders={linkable} direction={editPay.direction}
+                                    onChange={(link, order) => setEditPay((prev) => ({ ...prev, link, currency: order?.currency ?? prev.currency }))}
+                                  />
+                                )}
+                              </td>
                               <td className="py-2 pr-2"><Input type="number" min="0" step="0.01" value={editPay.amount} onChange={(e) => setEditPay((prev) => ({ ...prev, amount: e.target.value }))} className="h-8 text-xs text-right" /></td>
                               <td className="py-2 text-right">
                                 <div className="flex gap-1 justify-end">
@@ -1356,7 +1489,12 @@ export function AccountingEnterpriseView({ summary, recentPayments, initialTab }
                               </Badge>
                             </td>
                             <td className="py-2 text-slate-500 text-xs">{p.method ? METHOD_LABELS[p.method] ?? p.method : "—"}</td>
-                            <td className="py-2 text-slate-500 text-xs">{p.reference ?? "—"}</td>
+                            <td className="py-2 text-slate-500 text-xs">
+                              {p.reference || "—"}
+                              {SOURCE_LABELS[p.source_type] && (
+                                <Badge className="ml-2 text-xs bg-slate-100 text-slate-600">{SOURCE_LABELS[p.source_type]}</Badge>
+                              )}
+                            </td>
                             <td className={`py-2 text-right font-semibold ${p.direction === "inbound" ? "text-green-600" : "text-red-500"}`}>
                               {p.direction === "outbound" ? "-" : "+"}{p.currency} {fmt(p.amount)}
                             </td>

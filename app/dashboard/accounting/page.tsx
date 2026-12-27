@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import { AccountingEnterpriseView } from "@/modules/accounting/views/AccountingEnterpriseView";
 import { requireModule } from "@/lib/moduleGuard";
+import { totalOutstanding } from "@/lib/accounting/payments";
 
 export default async function AccountingPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   await requireModule("accounting");
@@ -18,8 +19,8 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   ] = await Promise.all([
     supabase.from("payment_records").select("amount").eq("user_id", user.id).eq("direction", "inbound"),
     supabase.from("payment_records").select("amount").eq("user_id", user.id).eq("direction", "outbound"),
-    supabase.from("sales_orders").select("total").eq("user_id", user.id).in("status", ["confirmed", "processing", "shipped"]),
-    supabase.from("purchase_orders").select("total").eq("user_id", user.id).in("status", ["sent", "confirmed", "partially_received"]),
+    supabase.from("sales_orders").select("total, freight_charges, amount_paid").eq("user_id", user.id).in("status", ["confirmed", "processing", "shipped"]),
+    supabase.from("purchase_orders").select("total, freight_charges, amount_paid").eq("user_id", user.id).in("status", ["sent", "confirmed", "partially_received"]),
     supabase.from("payment_records").select("*").eq("user_id", user.id).order("paid_at", { ascending: false }).limit(30),
   ]);
 
@@ -35,8 +36,8 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
     total_inbound: totalInbound,
     total_outbound: totalOutbound,
     net_cash: totalInbound - totalOutbound,
-    accounts_receivable: toNum(openSalesOrders as never, "total"),
-    accounts_payable: toNum(pendingPOs as never, "total"),
+    accounts_receivable: totalOutstanding(openSalesOrders),
+    accounts_payable: totalOutstanding(pendingPOs),
   };
 
   return (

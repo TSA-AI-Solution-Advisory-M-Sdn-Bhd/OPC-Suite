@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Search, Plus, FileText, ChevronRight, X, ExternalLink } from "lucide-react";
+import { orderAmount } from "@/lib/accounting/payments";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { CsvToolbar } from "@/components/ui/CsvToolbar";
@@ -32,6 +33,7 @@ interface SalesOrder {
   notes: string | null;
   priority: string | null;
   amount_paid: number;
+  freight_charges?: number | null;
   contacts?: Contact | null;
   automation_flags?: Record<string, unknown> | null;
 }
@@ -127,7 +129,7 @@ export function SalesOrderListView({ initialOrders, contacts }: Props) {
     }
 
     const updated = await res.json();
-    setOrders((prev) => prev.map((o) => o.id === id ? { ...o, status: updated.status, automation_flags: updated.automation_flags } : o));
+    setOrders((prev) => prev.map((o) => o.id === id ? { ...o, status: updated.status, automation_flags: updated.automation_flags, amount_paid: updated.amount_paid } : o));
 
     const messages: Record<string, string> = {
       confirmed: "Order confirmed — stock reserved, confirmation email sent",
@@ -187,7 +189,8 @@ export function SalesOrderListView({ initialOrders, contacts }: Props) {
               status: o.status,
               priority: o.priority ?? "normal",
               amount_paid: o.amount_paid ?? 0,
-              balance_due: Number(o.total) - Number(o.amount_paid ?? 0),
+              freight_charges: o.freight_charges ?? 0,
+              balance_due: orderAmount(o) - Number(o.amount_paid ?? 0),
             }))}
           />
           <Button
@@ -302,7 +305,8 @@ export function SalesOrderListView({ initialOrders, contacts }: Props) {
                   const nextAction = NEXT_ACTION[so.status];
                   const flags = (so.automation_flags ?? {}) as Record<string, unknown>;
                   const isTransitioning = transitioning?.startsWith(so.id);
-                  const balanceDue = Number(so.total) - Number(so.amount_paid ?? 0);
+                  const amount = orderAmount(so);
+                  const balanceDue = amount - Number(so.amount_paid ?? 0);
                   const isOverdue =
                     so.delivery_date &&
                     new Date(so.delivery_date) < new Date() &&
@@ -332,7 +336,7 @@ export function SalesOrderListView({ initialOrders, contacts }: Props) {
                         {isOverdue && " ⚠"}
                       </td>
                       <td className="px-4 py-3 text-right font-semibold text-slate-800">
-                        {so.currency} {Number(so.total).toLocaleString()}
+                        {so.currency} {amount.toLocaleString()}
                       </td>
                       <td className={`px-4 py-3 text-right font-semibold text-xs ${balanceDue > 0 ? "text-red-600" : "text-emerald-600"}`}>
                         {balanceDue > 0 ? `${so.currency} ${balanceDue.toLocaleString()}` : "Paid ✓"}

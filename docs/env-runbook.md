@@ -92,7 +92,7 @@ Migration `051_billing_pipeline_repair.sql` no longer contains the one-off produ
 
 ### Fresh installs and schema drift (December 2026)
 
-Before this change, `supabase db push` could not build a working database from an empty project. The CLI skipped three files whose names did not match `<digits>_name.sql`. Several files used syntax PostgreSQL does not accept. Some tables and columns the app uses were never created by any migration. All 78 files now apply in order to an empty database.
+Before this change, `supabase db push` could not build a working database from an empty project. The CLI skipped three files whose names did not match `<digits>_name.sql`. Several files used syntax PostgreSQL does not accept. Some tables and columns the app uses were never created by any migration. All files now apply in order to an empty database.
 
 Historical files changed only so they can run on an empty database:
 
@@ -111,6 +111,24 @@ Two new migrations add what the app reads and writes. Every step checks first, s
 - `20261218000000_contacts_match_app_schema.sql`: `contacts.name` and the other contact fields, a text `address`, and `contact_documents`.
 - `20261218010000_repair_schema_drift.sql`: lead fields; deal `stage_id`, `pipeline_id`, `expected_close_date` and `description`; activity `status` and `scheduled_at`; meeting and call history fields; product `photos`, `documents` and `specifications`; POS dining fields on sales orders; fixed-asset disposal fields. It copies values from the older columns (`pipeline_stage_id`, `close_date`, `start_time`, `images`, `disposal_*`) and keeps those columns. It removes the foreign key on `deals.pipeline_stage_id`, because two foreign keys from `deals` to `pipeline_stages` make stage lookups on deals fail.
 
+### Payments and order balances (`20261227000000`)
+
+`20261227000000_payments_update_orders.sql` corrects figures the app showed wrongly. Run it together with the matching app version.
+
+- `sales_orders.amount_paid` and `purchase_orders.amount_paid` now follow the payments linked to the order. A database trigger updates them whenever a payment is added, changed or deleted. Existing orders with linked payments are filled in once.
+- Payments created by claims and recurring expenses are accepted and labelled as such. Existing claim payments are relabelled.
+
+What changes in the reports:
+
+| Figure | Before | Now |
+|---|---|---|
+| Other expenses | Outbound payments minus received purchases, so rent and similar costs could disappear | Every outbound payment that is not linked to a purchase order, a sales order or a claim |
+| Expense claims | Claims paid directly or through payroll were counted twice | Counted once. Supplier claims reduce the total. Settlements that move no money (replacement, credit note, return to stock, write-off) count as zero |
+| Revenue | All inbound payments | Inbound payments, minus refunds on sales orders, without supplier refunds |
+| Receivable and payable | Full order total | What is still to be paid, freight included |
+
+Supplier payments recorded before this version are not linked to a purchase order, so they now count as expenses next to the purchase itself. To correct one, edit the payment under Accounting → Overview and choose its purchase order.
+
 ## Sales order automation
 
 Flags live in Settings → Automation (stored per user, not as env vars):
@@ -118,7 +136,7 @@ Flags live in Settings → Automation (stored per user, not as env vars):
 | Flag | Effect |
 |---|---|
 | Inventory | Reserve stock when a sales order is confirmed, deduct it on delivery |
-| Accounting | Create the payment record when the order is delivered |
+| Accounting | Record what is still to be paid as received when the order is delivered |
 | Tax | Create a draft tax invoice when the order is confirmed |
 
 The chain is idempotent: confirming or delivering again does not insert a second stock movement or invoice.

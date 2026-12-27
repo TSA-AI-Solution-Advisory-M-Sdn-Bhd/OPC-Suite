@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
+import { toPaymentMethod } from "@/lib/accounting/payments";
 
 function addFrequency(dateStr: string, frequency: string): string {
   const d = new Date(dateStr);
@@ -52,6 +53,7 @@ export async function POST(req: NextRequest) {
   }
 
   let processed = 0;
+  const failed: string[] = [];
 
   for (const item of dueItems) {
     if (item.end_date && item.end_date < today) {
@@ -63,7 +65,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (item.auto_create_payment) {
-      await adminDb.from("payment_records").insert({
+      const { error: paymentErr } = await adminDb.from("payment_records").insert({
         user_id: user.id,
         direction: "outbound",
         source_type: "recurring_expense",
@@ -72,11 +74,17 @@ export async function POST(req: NextRequest) {
         project_id: item.project_id || null,
         amount: item.amount,
         currency: item.currency || "MYR",
-        method: item.payment_method || "bank_transfer",
+        method: toPaymentMethod(item.payment_method, "bank_transfer"),
         paid_at: today,
         reference: `RE-${item.name}`,
         notes: `Auto-generated from recurring expense: ${item.name}`,
       });
+      if (paymentErr) {
+        // Keep the due date so the next run tries again.
+        console.error(`[recurring-expenses] payment failed for ${item.id}:`, paymentErr.message);
+        failed.push(item.name);
+        continue;
+      }
     }
 
     if (item.auto_create_claim) {
@@ -112,6 +120,9 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     processed,
-    message: `${processed} recurring expense(s) processed`,
+    failed,
+    message:
+      `${processed} recurring expense(s) processed` +
+      (failed.length ? `. Not recorded: ${failed.join(", ")}` : ""),
   });
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireScope } from "@/lib/auth/requireScope";
 import { getAuthUser, unauthorized } from "@/lib/api/auth";
+import { totalOutstanding } from "@/lib/accounting/payments";
 
 export async function GET(request: NextRequest) {
   const guard = await requireScope(request, "accounting.read");
@@ -50,12 +51,12 @@ export async function GET(request: NextRequest) {
     outboundQ,
     supabase
       .from("sales_orders")
-      .select("total")
+      .select("total, freight_charges, amount_paid")
       .eq("user_id", user.id)
       .in("status", ["confirmed", "processing", "shipped"]),
     supabase
       .from("purchase_orders")
-      .select("total")
+      .select("total, freight_charges, amount_paid")
       .eq("user_id", user.id)
       .in("status", ["sent", "confirmed", "partially_received"]),
     supabase
@@ -89,7 +90,7 @@ export async function GET(request: NextRequest) {
     (arr ?? []).reduce((s, r) => s + Number(r[field] ?? 0), 0);
 
   const cashBalance = sum(inbound as Record<string, unknown>[], "amount") - sum(outbound as Record<string, unknown>[], "amount");
-  const accountsReceivable = sum(openAR as Record<string, unknown>[], "total");
+  const accountsReceivable = totalOutstanding(openAR);
 
   let inventoryValue = 0;
   for (const item of inventoryItems ?? []) {
@@ -111,7 +112,7 @@ export async function GET(request: NextRequest) {
 
   const totalAssets = cashBalance + accountsReceivable + inventoryValue + fixedAssetNBV;
 
-  const accountsPayable = sum(openAP as Record<string, unknown>[], "total");
+  const accountsPayable = totalOutstanding(openAP);
 
   let payrollPayable = 0;
   for (const run of pendingPayroll ?? []) {

@@ -2,6 +2,44 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireScope } from "@/lib/auth/requireScope";
 import { getAuthUser, unauthorized } from "@/lib/api/auth";
 
+/**
+ * Where a payment belongs in the statement. Purchase orders count as cost of
+ * goods when received, and claims from the claims table, so the payments that
+ * settle them are left out here: counting both would double the cost.
+ */
+function paymentLine(p: { direction: string; source_type: string | null; amount: number | string }): {
+  line: "revenue" | "other_expenses";
+  amount: number;
+} | null {
+  const amount = Number(p.amount);
+  if (p.source_type === "purchase_order" || p.source_type === "claim") return null;
+  if (p.direction === "inbound") return { line: "revenue", amount };
+  // Money given back on a sales order lowers sales.
+  if (p.source_type === "sales_order") return { line: "revenue", amount: -amount };
+  return { line: "other_expenses", amount };
+}
+
+type SettledClaim = {
+  claim_type: string | null;
+  amount_approved: number | string | null;
+  claim_settlements: { settlement_type: string; amount: number | string }[] | null;
+};
+
+/**
+ * What a settled claim cost. A supplier claim brings money in, so it is
+ * negative. Settling with a replacement, a credit note, a return to stock or a
+ * write-off moves no money.
+ */
+function claimCost(claim: SettledClaim): number {
+  const settlements = claim.claim_settlements ?? [];
+  const amount = settlements.length
+    ? settlements
+        .filter((s) => ["refund", "reimbursement"].includes(s.settlement_type))
+        .reduce((sum, s) => sum + Number(s.amount), 0)
+    : Number(claim.amount_approved ?? 0);
+  return claim.claim_type === "supplier" ? -amount : amount;
+}
+
 export async function GET(request: NextRequest) {
   const guard = await requireScope(request, "accounting.read");
   if (guard) return guard;
@@ -43,27 +81,25 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  let inboundQ = supabase
+  // settled_at is a timestamp, so "up to endDate" means before the next day.
+  const dayAfterEnd = new Date(`${endDate}T00:00:00Z`);
+  dayAfterEnd.setUTCDate(dayAfterEnd.getUTCDate() + 1);
+
+  let paymentsQ = supabase
     .from("payment_records")
-    .select("amount, paid_at, source_type, notes")
+    .select("direction, amount, paid_at, source_type")
     .eq("user_id", user.id)
-    .eq("direction", "inbound")
     .gte("paid_at", startDate)
     .lte("paid_at", endDate);
-  let outboundQ = supabase
-    .from("payment_records")
-    .select("amount, paid_at, source_type, notes")
-    .eq("user_id", user.id)
-    .eq("direction", "outbound")
-    .gte("paid_at", startDate)
-    .lte("paid_at", endDate);
+  // Claims paid through payroll are already part of net pay.
   let claimsQ = supabase
     .from("claims")
-    .select("amount_approved, settled_at, expense_category, project_id, service_job_id")
+    .select("claim_type, amount_approved, settled_at, expense_category, project_id, service_job_id, claim_settlements(settlement_type, amount)")
     .eq("user_id", user.id)
     .eq("status", "settled")
+    .is("payroll_item_id", null)
     .gte("settled_at", startDate)
-    .lte("settled_at", endDate);
+    .lt("settled_at", dayAfterEnd.toISOString());
   let posQ = supabase
     .from("purchase_orders")
     .select("total, order_date")
@@ -73,14 +109,12 @@ export async function GET(request: NextRequest) {
     .lte("order_date", endDate);
 
   if (filterProjectId) {
-    inboundQ = inboundQ.eq("project_id", filterProjectId);
-    outboundQ = outboundQ.eq("project_id", filterProjectId);
+    paymentsQ = paymentsQ.eq("project_id", filterProjectId);
     claimsQ = claimsQ.eq("project_id", filterProjectId);
     posQ = posQ.eq("project_id", filterProjectId);
   }
   if (filterServiceJobId) {
-    inboundQ = inboundQ.eq("service_job_id", filterServiceJobId);
-    outboundQ = outboundQ.eq("service_job_id", filterServiceJobId);
+    paymentsQ = paymentsQ.eq("service_job_id", filterServiceJobId);
     claimsQ = claimsQ.eq("service_job_id", filterServiceJobId);
     posQ = posQ.eq("service_job_id", filterServiceJobId);
   }
@@ -95,8 +129,7 @@ export async function GET(request: NextRequest) {
   if (filterProjectId) deliveredQ = deliveredQ.eq("project_id", filterProjectId);
 
   const [
-    { data: inboundPayments },
-    { data: outboundPayments },
+    { data: payments },
     { data: deliveredOrders },
     { data: receivedPOs },
     { data: payrollRuns },
@@ -105,8 +138,7 @@ export async function GET(request: NextRequest) {
     { data: loanPayments },
     { data: depreciationAssets },
   ] = await Promise.all([
-    inboundQ,
-    outboundQ,
+    paymentsQ,
     deliveredQ,
     posQ,
     supabase
@@ -135,9 +167,15 @@ export async function GET(request: NextRequest) {
       .eq("status", "active"),
   ]);
 
-  const totalRevenue = (inboundPayments ?? []).reduce((s, r) => s + Number(r.amount), 0);
+  const paymentLines = (payments ?? []).flatMap((p) => {
+    const entry = paymentLine(p);
+    return entry ? [{ ...entry, month: p.paid_at?.slice(5, 7), source: p.source_type || "other" }] : [];
+  });
+  const sumLine = (line: "revenue" | "other_expenses") =>
+    paymentLines.reduce((s, p) => (p.line === line ? s + p.amount : s), 0);
+
+  const totalRevenue = sumLine("revenue");
   const cogs = (receivedPOs ?? []).reduce((s, r) => s + Number(r.total), 0);
-  const paymentExpenses = (outboundPayments ?? []).reduce((s, r) => s + Number(r.amount), 0);
 
   let payrollTotal = 0;
   let payrollEmployerContributions = 0;
@@ -149,7 +187,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const claimsTotal = (settledClaims ?? []).reduce((s, r) => s + Number(r.amount_approved ?? 0), 0);
+  const claimsTotal = (settledClaims ?? []).reduce((s, r) => s + claimCost(r), 0);
 
   const loanInterestTotal = (loanPayments ?? []).reduce(
     (s, r) => s + Number((r as Record<string, unknown>).interest_portion ?? 0), 0
@@ -168,7 +206,7 @@ export async function GET(request: NextRequest) {
   annualDepreciation = Math.round(annualDepreciation * 100) / 100;
 
   const grossProfit = totalRevenue - cogs;
-  const otherExpenses = Math.max(0, paymentExpenses - cogs);
+  const otherExpenses = sumLine("other_expenses");
   const operatingExpenses = otherExpenses + payrollTotal + payrollEmployerContributions + claimsTotal + loanInterestTotal + annualDepreciation;
   const netProfit = grossProfit - operatingExpenses;
 
@@ -182,19 +220,13 @@ export async function GET(request: NextRequest) {
     months[key] = { revenue: 0, cogs: 0, payroll: 0, claims: 0, other_expenses: 0, loan_interest: 0, depreciation: 0, net: 0 };
   }
 
-  for (const p of inboundPayments ?? []) {
-    const m = p.paid_at?.slice(5, 7);
-    if (m && months[m]) months[m].revenue += Number(p.amount);
+  for (const p of paymentLines) {
+    if (p.month && months[p.month]) months[p.month][p.line] += p.amount;
   }
 
   for (const po of receivedPOs ?? []) {
     const m = (po as { order_date: string | null }).order_date?.slice(5, 7);
     if (m && months[m]) months[m].cogs += Number(po.total);
-  }
-
-  for (const p of outboundPayments ?? []) {
-    const m = p.paid_at?.slice(5, 7);
-    if (m && months[m]) months[m].other_expenses += Number(p.amount);
   }
 
   for (const run of payrollRuns ?? []) {
@@ -211,7 +243,7 @@ export async function GET(request: NextRequest) {
   for (const c of settledClaims ?? []) {
     const sa = (c as Record<string, unknown>).settled_at as string | undefined;
     const m = sa?.slice(5, 7);
-    if (m && months[m]) months[m].claims += Number(c.amount_approved ?? 0);
+    if (m && months[m]) months[m].claims += claimCost(c);
   }
 
   for (const lp of loanPayments ?? []) {
@@ -228,20 +260,18 @@ export async function GET(request: NextRequest) {
 
   for (const m of Object.keys(months)) {
     const d = months[m];
-    d.other_expenses = Math.max(0, d.other_expenses - d.cogs);
     d.net = d.revenue - d.cogs - d.payroll - d.claims - d.other_expenses - d.loan_interest - d.depreciation;
   }
 
   const revenueBySource: Record<string, number> = {};
-  for (const p of inboundPayments ?? []) {
-    const src = p.source_type || "other";
-    revenueBySource[src] = (revenueBySource[src] || 0) + Number(p.amount);
+  for (const p of paymentLines) {
+    if (p.line === "revenue") revenueBySource[p.source] = (revenueBySource[p.source] || 0) + p.amount;
   }
 
   const claimsByCategory: Record<string, number> = {};
   for (const c of settledClaims ?? []) {
     const cat = (c as Record<string, unknown>).expense_category as string || "other";
-    claimsByCategory[cat] = (claimsByCategory[cat] || 0) + Number(c.amount_approved ?? 0);
+    claimsByCategory[cat] = (claimsByCategory[cat] || 0) + claimCost(c);
   }
 
   return NextResponse.json({

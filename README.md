@@ -23,7 +23,7 @@ OPC Suite (also called MyOPC) keeps contacts, quotations, orders, stock, purchas
 | **People** | Employees, departments, time off, attendance, payroll with statutory deductions |
 | **Documents** | File storage linked to your records, with your own letterhead and quotation templates |
 
-Moving an order forward does the related work for you. Confirming it reserves stock, shipping it deducts stock, and delivering it records the payment received. Each of these automations can be turned off in Settings → Automation.
+Moving an order forward does the related work for you. Confirming it reserves stock, shipping it deducts stock, and delivering it records the rest of the payment as received. Each of these automations can be turned off in Settings → Automation.
 
 You only see what you need. HRM, Payroll, Service Planning and Expense Claims are off by default, and any module can be switched on or off in Settings → Modules without losing data.
 

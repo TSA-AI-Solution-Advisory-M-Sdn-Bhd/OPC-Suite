@@ -272,7 +272,7 @@ export function SalesOrderDetailView({ order: initialOrder, products }: Props) {
       return;
     }
     const updated = await res.json();
-    setOrder((prev) => ({ ...prev, status: updated.status, automation_flags: updated.automation_flags }));
+    setOrder((prev) => ({ ...prev, status: updated.status, automation_flags: updated.automation_flags, amount_paid: updated.amount_paid }));
     toast.success(`Order → ${updated.status}`);
   }, [order.id]);
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { requireClaimScope } from "@/lib/auth/claimScope";
 import { getAdminClient } from "@/lib/supabase/admin";
+import { toPaymentMethod } from "@/lib/accounting/payments";
 
 export async function POST(
   req: NextRequest,
@@ -66,6 +67,43 @@ export async function POST(
 
   if (settleErr) return NextResponse.json({ error: settleErr.message }, { status: 500 });
 
+  // Money side effect. Payroll-mode employee claims must NOT write a
+  // payment_records row here: the next payroll run folds the same amount into
+  // `payroll_items.allowances`, and the employee would be paid twice. Customer
+  // and supplier claims never go through payroll, so they always write one,
+  // even though the column defaults to 'payroll' for them too.
+  const paidByPayroll = claim.claim_type === "employee" && claim.reimbursement_method === "payroll";
+  if (
+    ["refund", "reimbursement"].includes(settlement_type) &&
+    settleAmount > 0 &&
+    !paidByPayroll
+  ) {
+    const { error: paymentErr } = await adminDb.from("payment_records").insert({
+      user_id: user.id,
+      // A supplier refunds us; everyone else is paid by us.
+      direction: claim.claim_type === "supplier" ? "inbound" : "outbound",
+      source_type: "claim",
+      source_id: claim.id,
+      contact_id: claim.contact_id || null,
+      supplier_id: claim.supplier_id || null,
+      project_id: claim.project_id || null,
+      amount: settleAmount,
+      currency: claim.currency,
+      method: toPaymentMethod(payment_method, "cash"),
+      paid_at: new Date().toISOString().slice(0, 10),
+      reference: reference || `CLM-${claim.claim_number}`,
+      notes: `Claim ${settlement_type}: ${claim.claim_number}`,
+    });
+    if (paymentErr) {
+      // Leave the claim open rather than settled with no payment on record.
+      await adminDb.from("claim_settlements").delete().eq("id", settlement.id);
+      return NextResponse.json(
+        { error: `The payment could not be recorded: ${paymentErr.message}` },
+        { status: 500 }
+      );
+    }
+  }
+
   // Pull automation toggles once — defaults to ON (skip side-effect only if user explicitly set false)
   const { data: autoProfile } = await supabase
     .from("user_profiles")
@@ -106,33 +144,6 @@ export async function POST(
         notes: `Return stock from claim ${claim.claim_number}`,
       });
     }
-  }
-
-  // Cash-out side effect — only when this claim is paid out-of-band
-  // (i.e. `reimbursement_method = 'direct'`). Payroll-mode claims must
-  // NOT write a payment_records row here, otherwise the next payroll
-  // run will fold the same amount into `payroll_items.allowances` and
-  // we end up paying the employee twice. The payroll run itself is
-  // what produces the cash outflow for those claims.
-  if (
-    ["refund", "reimbursement"].includes(settlement_type) &&
-    settleAmount > 0 &&
-    claim.reimbursement_method !== "payroll"
-  ) {
-    await adminDb.from("payment_records").insert({
-      user_id: user.id,
-      direction: "outbound",
-      source_type: "manual",
-      source_id: claim.id,
-      contact_id: claim.contact_id || null,
-      project_id: claim.project_id || null,
-      amount: settleAmount,
-      currency: claim.currency,
-      method: payment_method || "cash",
-      paid_at: new Date().toISOString().slice(0, 10),
-      reference: reference || `CLM-${claim.claim_number}`,
-      notes: `Claim ${settlement_type}: ${claim.claim_number}`,
-    });
   }
 
   // Mark claim settled

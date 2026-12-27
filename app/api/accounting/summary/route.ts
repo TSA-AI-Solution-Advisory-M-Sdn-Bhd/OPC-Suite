@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireScope } from "@/lib/auth/requireScope";
 import { getAuthUser, unauthorized } from "@/lib/api/auth";
+import { totalOutstanding } from "@/lib/accounting/payments";
 
 export async function GET(req: NextRequest) {
   const guard = await requireScope(req, "accounting.read");
@@ -26,12 +27,12 @@ export async function GET(req: NextRequest) {
       .eq("direction", "outbound"),
     supabase
       .from("sales_orders")
-      .select("total")
+      .select("total, freight_charges, amount_paid")
       .eq("user_id", user.id)
       .in("status", ["confirmed", "processing", "shipped"]),
     supabase
       .from("purchase_orders")
-      .select("total")
+      .select("total, freight_charges, amount_paid")
       .eq("user_id", user.id)
       .in("status", ["sent", "confirmed", "partially_received"]),
   ]);
@@ -41,8 +42,8 @@ export async function GET(req: NextRequest) {
 
   const totalInbound = toNum(inbound as Record<string, unknown>[], "amount");
   const totalOutbound = toNum(outbound as Record<string, unknown>[], "amount");
-  const totalReceivable = toNum(openSalesOrders as Record<string, unknown>[], "total");
-  const totalPayable = toNum(pendingPOs as Record<string, unknown>[], "total");
+  const totalReceivable = totalOutstanding(openSalesOrders);
+  const totalPayable = totalOutstanding(pendingPOs);
 
   return NextResponse.json({
     total_inbound: totalInbound,

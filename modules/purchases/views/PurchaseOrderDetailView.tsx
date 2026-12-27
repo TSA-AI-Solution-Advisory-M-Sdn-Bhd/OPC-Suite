@@ -124,7 +124,7 @@ export function PurchaseOrderDetailView({ order: initialOrder, inventoryItems }:
 
   const subtotal = items.reduce((s, i) => s + Number(i.total), 0);
   const freight = Number(order.freight_charges ?? 0);
-  const grandTotal = subtotal + freight;
+  const grandTotal = subtotal + freight + Number(order.tax ?? 0);
   const amountPaid = Number(order.amount_paid ?? 0);
   const balanceDue = grandTotal - amountPaid;
 
@@ -622,7 +622,7 @@ export function PurchaseOrderDetailView({ order: initialOrder, inventoryItems }:
                   )}
                   <div className="flex justify-between font-bold text-slate-900 border-t border-slate-200 pt-2 text-base">
                     <span>Total</span>
-                    <span className="text-emerald-700">{fmt(subtotal + Number(order.freight_charges ?? 0) + Number(order.tax), order.currency)}</span>
+                    <span className="text-emerald-700">{fmt(grandTotal, order.currency)}</span>
                   </div>
                 </div>
               </div>

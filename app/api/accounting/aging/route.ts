@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { differenceInDays } from "date-fns";
 import { requireScope } from "@/lib/auth/requireScope";
 import { getAuthUser, unauthorized } from "@/lib/api/auth";
+import { orderOutstanding } from "@/lib/accounting/payments";
 
 type AgingBucket = { current: number; d30: number; d60: number; d90: number; over90: number; total: number };
 
@@ -45,14 +46,14 @@ export async function GET(request: NextRequest) {
     // AR: open sales orders not yet delivered
     const { data: openSOs } = await supabase
       .from("sales_orders")
-      .select("id, so_number, total, order_date, contacts(name, email)")
+      .select("id, so_number, total, freight_charges, amount_paid, order_date, contacts(name, email)")
       .eq("user_id", user.id)
       .in("status", ["confirmed", "processing", "shipped"]);
 
     const totals: AgingBucket = { current: 0, d30: 0, d60: 0, d90: 0, over90: 0, total: 0 };
-    const rows = (openSOs ?? []).map((so) => {
+    const rows = (openSOs ?? []).filter((so) => orderOutstanding(so) > 0).map((so) => {
       const days = differenceInDays(today, new Date(so.order_date ?? today));
-      const amount = Number(so.total);
+      const amount = orderOutstanding(so);
       bucket(days, amount, totals);
       return {
         id: so.id,
@@ -71,14 +72,14 @@ export async function GET(request: NextRequest) {
     // AP: open purchase orders
     const { data: openPOs } = await supabase
       .from("purchase_orders")
-      .select("id, po_number, total, order_date, suppliers(name)")
+      .select("id, po_number, total, freight_charges, amount_paid, order_date, suppliers(name)")
       .eq("user_id", user.id)
       .in("status", ["sent", "confirmed", "partially_received"]);
 
     const totals: AgingBucket = { current: 0, d30: 0, d60: 0, d90: 0, over90: 0, total: 0 };
-    const rows = (openPOs ?? []).map((po) => {
+    const rows = (openPOs ?? []).filter((po) => orderOutstanding(po) > 0).map((po) => {
       const days = differenceInDays(today, new Date(po.order_date ?? today));
-      const amount = Number(po.total);
+      const amount = orderOutstanding(po);
       bucket(days, amount, totals);
       return {
         id: po.id,

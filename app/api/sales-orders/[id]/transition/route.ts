@@ -5,6 +5,7 @@ import { requireScope } from "@/lib/auth/requireScope";
 
 import { flowFromSettings, transitionsForFlow, type SOStatus } from "@/lib/sales/orderFlow";
 import { getAuthUser, unauthorized } from "@/lib/api/auth";
+import { orderOutstanding } from "@/lib/accounting/payments";
 
 export async function POST(
   request: NextRequest,
@@ -146,9 +147,19 @@ export async function POST(
     automation_flags: (updated.automation_flags ?? {}) as Record<string, unknown>,
   };
   if (to_status === "delivered" || to_status === "confirmed") {
-    triggerAutomation(user.id, updatedSafe, to_status, autoFlags).catch((err: unknown) =>
-      console.error("Automation trigger failed:", err)
-    );
+    // Wait for it, so the caller gets the order with its payment applied.
+    try {
+      await triggerAutomation(user.id, updatedSafe, to_status, autoFlags);
+    } catch (err: unknown) {
+      console.error("Automation trigger failed:", err);
+    }
+    const { data: current } = await supabase
+      .from("sales_orders")
+      .select()
+      .eq("id", id)
+      .eq("user_id", user.id)
+      .single();
+    if (current) return NextResponse.json(current);
   }
 
   return NextResponse.json(updated);
@@ -168,31 +179,45 @@ async function triggerAutomation(
   flags: { accounting_enabled: boolean; tax_enabled: boolean }
 ) {
   const admin = getAdminClient();
+  // Both automations write this column, so each keeps what the other added.
+  let automationFlags = { ...(so.automation_flags ?? {}) };
 
   // Create payment record on delivery (AR) — respects accounting_enabled flag
   if (toStatus === "delivered" && flags.accounting_enabled) {
     const alreadyCreated = so.automation_flags?.accounting_payment_created;
     if (!alreadyCreated) {
-      const { data: pr } = await admin.from("payment_records").insert({
-        user_id: userId,
-        direction: "inbound",
-        source_type: "sales_order",
-        source_id: so.id,
-        contact_id: so.contact_id,
-        amount: Number(so.total),
-        currency: so.currency,
-        reference: so.so_number,
-        paid_at: new Date().toISOString().split("T")[0],
-        notes: `Auto-created on SO delivery: ${so.so_number}`,
-      }).select("id").single();
+      // Only what is still owed: a deposit may already be on record.
+      const { data: money } = await admin
+        .from("sales_orders")
+        .select("total, freight_charges, amount_paid")
+        .eq("id", so.id)
+        .single();
+      const remaining = orderOutstanding(money ?? so);
+      let paymentId: string | undefined;
 
-      await admin.from("sales_orders").update({
-        automation_flags: {
-          ...(so.automation_flags ?? {}),
-          accounting_payment_created: new Date().toISOString(),
-          payment_record_id: pr?.id,
-        },
-      }).eq("id", so.id);
+      if (remaining > 0) {
+        const { data: pr, error: paymentErr } = await admin.from("payment_records").insert({
+          user_id: userId,
+          direction: "inbound",
+          source_type: "sales_order",
+          source_id: so.id,
+          contact_id: so.contact_id,
+          amount: remaining,
+          currency: so.currency,
+          reference: so.so_number,
+          paid_at: new Date().toISOString().split("T")[0],
+          notes: `Auto-created on SO delivery: ${so.so_number}`,
+        }).select("id").single();
+        if (paymentErr) throw new Error(`Payment not recorded for ${so.so_number}: ${paymentErr.message}`);
+        paymentId = pr.id;
+      }
+
+      automationFlags = {
+        ...automationFlags,
+        accounting_payment_created: new Date().toISOString(),
+        ...(paymentId ? { payment_record_id: paymentId } : {}),
+      };
+      await admin.from("sales_orders").update({ automation_flags: automationFlags as never }).eq("id", so.id);
     }
   }
 
@@ -257,9 +282,9 @@ async function triggerAutomation(
 
       await admin.from("sales_orders").update({
         automation_flags: {
-          ...(so.automation_flags ?? {}),
+          ...automationFlags,
           tax_invoice_created: new Date().toISOString(),
-        },
+        } as never,
       }).eq("id", so.id);
     } catch (err) {
       console.error("Tax invoice automation failed for SO:", so.id, err);

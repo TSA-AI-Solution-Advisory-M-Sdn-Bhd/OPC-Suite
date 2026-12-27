@@ -35,7 +35,11 @@ export async function GET(
   let actualPaymentsOut = 0;
   let revenue = 0;
   for (const p of payments ?? []) {
+    // Purchase orders and claims are added below from their own records, so
+    // the payments that settle them must not count as a second cost.
+    if (p.source_type === "purchase_order" || p.source_type === "claim") continue;
     if (p.direction === "inbound") revenue += Number(p.amount);
+    else if (p.source_type === "sales_order") revenue -= Number(p.amount);
     else actualPaymentsOut += Number(p.amount);
   }
 
