@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Steveser1989/opc-mcp-server",
+  "description": "OPC Suite — CRM, sales, inventory, accounting, HRM, payroll, claims, projects from any AI agent.",
+  "version": "0.3.3",
+  "repository": {
+    "url": "https://github.com/TSA-AI-Solution-Advisory-M-Sdn-Bhd/OPC-Suite",
+    "source": "github",
+    "subfolder": "packages/opc-mcp"
+  },
+  "websiteUrl": "https://github.com/TSA-AI-Solution-Advisory-M-Sdn-Bhd/OPC-Suite",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@tsa-ai/opc-mcp-server",
+      "version": "0.3.3",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "OPC_API_TOKEN",
+          "description": "Personal API Token generated at /dashboard/settings/developer (starts with opc_pat_).",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "OPC_BASE_URL",
+          "description": "Base URL of your OPC instance, with no trailing slash. Example: http://localhost:3000",
+          "isRequired": true
+        },
+        {
+          "name": "OPC_AGENT_KIND",
+          "description": "Agent identifier used for audit logs (claude, codex, cursor, hermes, etc.).",
+          "isRequired": false,
+          "default": "custom"
+        }
+      ]
+    }
+  ]
+}

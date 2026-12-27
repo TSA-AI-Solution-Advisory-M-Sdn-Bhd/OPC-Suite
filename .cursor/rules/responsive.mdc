@@ -1,0 +1,160 @@
+---
+description: Mobile-first responsive design standards. Apply when writing or reviewing any .tsx UI component, page, or layout.
+globs: ["**/*.tsx"]
+alwaysApply: false
+---
+
+# Responsive Design Standards (mobile-first)
+
+All UI in this project must work on **phone (375px), tablet (768px), and desktop (1280px)** without horizontal page scroll. Always design mobile first, then enhance for larger screens.
+
+## Breakpoints
+
+```
+default (no prefix) → phone portrait    < 640px
+sm:                 → phone landscape   ≥ 640px
+md:                 → tablet            ≥ 768px
+lg:                 → desktop           ≥ 1024px
+xl:                 → wide desktop      ≥ 1280px
+```
+
+## Hard Rules — DO NOT VIOLATE
+
+### 1. Grids: always start with `grid-cols-1`
+
+```tsx
+// ✅ GOOD — mobile stacks, tablet 2-col, desktop 3-col
+<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+
+// ❌ BAD — overflows on phone
+<div className="grid grid-cols-3 gap-4">
+```
+
+### 2. Flex rows of 3+ items: stack on mobile
+
+```tsx
+// ✅ GOOD
+<div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+
+// ❌ BAD — squashes on phone
+<div className="flex items-center gap-3">
+```
+
+### 3. Fixed pixel widths: always cap with `max-w-full`
+
+```tsx
+// ✅ GOOD
+<div className="w-full sm:w-[600px] max-w-full">
+
+// ❌ BAD — viewport overflow on iPhone SE
+<div className="w-[600px]">
+```
+
+### 4. Tables ≥ 5 columns: use `ResponsiveTable`
+
+```tsx
+// ✅ GOOD — table on desktop, card list on mobile
+import { ResponsiveTable } from "@/components/ui/responsive-table";
+
+<ResponsiveTable columns={cols} data={rows} onRowClick={...} />
+
+// ❌ BAD — horizontal scroll only, painful on phone
+<table>
+  <thead><tr><th>Name</th><th>Email</th>...</tr></thead>
+  <tbody>{rows.map(r => <tr>...</tr>)}</tbody>
+</table>
+```
+
+For tables with 2-4 columns, plain `<table>` is fine — it gets auto-scroll via `globals.css`.
+
+### 5. Dialogs/Modals: use `ResponsiveDialog`
+
+```tsx
+// ✅ GOOD — Dialog on desktop, bottom Drawer on mobile
+import { ResponsiveDialog } from "@/components/ui/responsive-dialog";
+
+<ResponsiveDialog open={open} onOpenChange={setOpen} title="...">
+  <FormContent />
+</ResponsiveDialog>
+
+// ❌ BAD — fixed width, won't fit on iPhone
+<Dialog>
+  <DialogContent className="w-[600px]">...</DialogContent>
+</Dialog>
+```
+
+### 6. Forms: use `FormGrid`
+
+```tsx
+// ✅ GOOD — auto-stacks on phone, 2-col on tablet+
+import { FormGrid, FormField } from "@/components/ui/form-grid";
+
+<FormGrid cols={2}>
+  <FormField label="Name"><Input /></FormField>
+  <FormField label="Email"><Input /></FormField>
+</FormGrid>
+```
+
+### 7. Padding: scale up with breakpoints
+
+```tsx
+// ✅ GOOD
+<div className="p-3 sm:p-6 lg:p-8">
+
+// ❌ BAD — wastes phone real estate
+<div className="p-8">
+```
+
+### 8. Typography: scale headings
+
+```tsx
+// ✅ GOOD
+<h1 className="text-xl sm:text-2xl lg:text-3xl font-semibold">
+
+// ❌ BAD — too big on phone
+<h1 className="text-4xl font-semibold">
+```
+
+### 9. Touch targets ≥ 44×44
+
+Already enforced globally via `@media (pointer: coarse)` in `app/globals.css`, but **do not** override with `h-6 w-6` on tappable elements (`button`, `a`, etc.).
+
+### 10. Use dynamic viewport units
+
+```tsx
+// ✅ GOOD — accounts for iOS Safari toolbar
+<div className="h-[100dvh]">
+
+// ❌ BAD — gets clipped behind Safari toolbar
+<div className="h-screen">
+```
+
+## Available Primitives
+
+| Component | When to use |
+|---|---|
+| `ResponsiveTable` | Any list with ≥ 5 columns |
+| `ResponsiveDialog` | Any modal/form dialog |
+| `FormGrid` + `FormField` | Any form with ≥ 2 inputs side-by-side |
+| `BottomTabBar` | Already mounted in `dashboard-shell` |
+| `useMediaQuery("(min-width: 768px)")` | When component logic (not just style) needs to differ |
+
+## High-density Modules (mobile-specific views)
+
+These modules have separate mobile views — when editing them, edit the mobile variant too:
+
+| Module | Mobile pattern |
+|---|---|
+| Calendar (FullCalendar) | `listWeek` view auto-switch < 768px |
+| Sales Pipeline (Kanban) | Vertical accordion (stages collapsible) |
+| Inventory enterprise | Hide non-essential columns on phone |
+
+## Audit
+
+Run `npm run audit:responsive` (or `node scripts/audit-responsive.mjs`) to flag violations:
+- `w-[Npx]` without `max-w-full` or `sm:` modifier
+- `grid grid-cols-N` (N≥2) without mobile-first base
+- Direct `<table>` for ≥ 5 columns
+- `text-3xl/4xl/5xl` without breakpoint modifier
+
+CI should fail on new violations.

@@ -1,0 +1,51 @@
+{
+  "name": "@tsa-ai/opc-mcp-server",
+  "mcpName": "io.github.Steveser1989/opc-mcp-server",
+  "version": "0.3.3",
+  "description": "Local stdio MCP bridge for the OPC Suite — connects Claude Desktop / Codex CLI / Cursor / Cline / Hermes / openclaw / Pi to a user's OPC workspace via a personal access token.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/TSA-AI-Solution-Advisory-M-Sdn-Bhd/OPC-Suite",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TSA-AI-Solution-Advisory-M-Sdn-Bhd/OPC-Suite.git",
+    "directory": "packages/opc-mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/TSA-AI-Solution-Advisory-M-Sdn-Bhd/OPC-Suite/issues"
+  },
+  "bin": {
+    "opc-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/index.js",
+    "prepublishOnly": "npm run build",
+    "start": "node dist/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "opc",
+    "myopc",
+    "claude",
+    "codex",
+    "cursor",
+    "cline",
+    "ai",
+    "agent"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
